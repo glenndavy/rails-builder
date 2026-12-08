@@ -1,38 +1,51 @@
 #!/usr/bin/env bash
 # Refresh tailwindcss-hashes.nix for the current platform.
 #
-# Iterates every version in tailwindcss-hashes.nix, runs the same
-# `bun install` recipe make-tailwindcss.nix uses (with the committed
-# bun.lock when present), computes the SRI hash, and updates the file
-# in place when drift is detected. Adds entries for the current platform
-# if missing.
+# Iterates every version in tailwindcss-hashes.nix and builds the real
+# fixed-output derivation from imports/make-tailwindcss.nix (same recipe,
+# same committed bun.lock, same pinned nixpkgs and therefore same bun) with
+# a placeholder hash, so Nix reports the hash that derivation actually
+# produces. Updates the file in place when that differs from the committed
+# hash, and adds entries for the current platform if missing.
+#
+# Do not reimplement the recipe here: a hand-rolled `bun install` hashes a
+# different tree (and uses a different bun), so every hash looks drifted.
 #
 # Run locally on each platform you want hashes for, OR via the
 # refresh-tailwindcss-hashes GH workflow which runs on x86_64-linux +
 # aarch64-linux runners and PRs the result.
 #
-# Usage: scripts/refresh-tailwindcss-hashes.sh [--check]
+# Usage: scripts/refresh-tailwindcss-hashes.sh [--check] [VERSION...]
 #   --check   exit 1 if any hash would change (CI assertion mode);
 #             default behavior updates the file.
+#   VERSION   only these versions (default: all)
 #
-# Requires: nix, bun, jq.
+# Requires: nix.
 
 set -euo pipefail
 
 CHECK_ONLY=0
-if [[ "${1:-}" == "--check" ]]; then CHECK_ONLY=1; fi
+only=()
+for arg in "$@"; do
+  if [[ "$arg" == "--check" ]]; then CHECK_ONLY=1; else only+=("$arg"); fi
+done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HASHES="$ROOT/tailwindcss-hashes.nix"
-LOCKS="$ROOT/tailwindcss-locks"
 
 system=$(nix eval --impure --raw --expr 'builtins.currentSystem')
 echo "Refreshing tailwindcss hashes for system: $system"
 
-versions=$(nix eval --json --file "$HASHES" --apply 'builtins.attrNames' | jq -r '.[]' | sort -V)
-echo "Found $(echo "$versions" | wc -l) versions in $HASHES"
+if [[ ${#only[@]} -gt 0 ]]; then
+  versions=$(printf '%s\n' "${only[@]}")
+else
+  versions=$(nix eval --raw --file "$HASHES" \
+    --apply 'h: builtins.concatStringsSep "\n" (builtins.attrNames h)' | sort -V)
+fi
+echo "Checking $(echo "$versions" | wc -l) versions in $HASHES"
 
 drift=0
+errors=0
 declare -A new_hashes
 
 for v in $versions; do
@@ -40,29 +53,26 @@ for v in $versions; do
   current=$(nix eval --raw --file "$HASHES" \
     --apply "h: h.\"$v\".npmDeps.\"$system\" or \"\"" 2>/dev/null || echo "")
 
-  # Mimic the FOD recipe: package.json + (optional) bun.lock, then
-  # bun install --production --frozen-lockfile --ignore-scripts.
-  build_dir=$(mktemp -d)
-  printf '{"dependencies":{"@tailwindcss/cli":"%s"}}\n' "$v" > "$build_dir/package.json"
-  if [[ -f "$LOCKS/$v.lock" ]]; then
-    cp "$LOCKS/$v.lock" "$build_dir/bun.lock"
-    frozen="--frozen-lockfile"
-  else
-    frozen=""
-  fi
-  (cd "$build_dir" && HOME="$build_dir" bun install --production --no-progress \
-      --ignore-scripts $frozen 2>&1 | tail -1) || {
-    echo "  ⚠ $v: bun install failed; skipping"
-    rm -rf "$build_dir"
-    continue
-  }
+  # The real derivation with a placeholder hash: it always builds, fails
+  # with a hash mismatch, and the "got:" line is the true hash.
+  log=$(nix build --no-link --impure --expr "
+    let
+      nixpkgs = builtins.fetchTree (builtins.fromJSON (builtins.readFile $ROOT/flake.lock)).nodes.nixpkgs.locked;
+      pkgs = import nixpkgs { system = \"$system\"; };
+      tailwindcss = import $ROOT/imports/make-tailwindcss.nix {
+        inherit pkgs;
+        version = \"$v\";
+        tailwindcssHashes = import $HASHES;
+      };
+    in tailwindcss.src.overrideAttrs (_: { outputHash = pkgs.lib.fakeHash; })
+  " 2>&1) || true
+  computed=$(echo "$log" | sed -n 's/^ *got: *\(sha256-[A-Za-z0-9+/=]*\).*/\1/p' | tail -1)
 
-  hash_dir=$(mktemp -d)
-  cp -r "$build_dir/node_modules" "$hash_dir/"
-  computed=$(nix hash path --type sha256 --sri "$hash_dir")
-  rm -rf "$build_dir" "$hash_dir"
-
-  if [[ "$current" == "$computed" ]]; then
+  if [[ -z "$computed" ]]; then
+    echo "  ⚠ $v: build failed without reporting a hash:"
+    echo "$log" | tail -5 | sed 's/^/      /'
+    errors=1
+  elif [[ "$current" == "$computed" ]]; then
     echo "  ✓ $v: $computed (unchanged)"
   elif [[ -z "$current" ]]; then
     echo "  + $v: $computed (new for $system)"
@@ -74,6 +84,11 @@ for v in $versions; do
     drift=1
   fi
 done
+
+if [[ $errors -ne 0 ]]; then
+  echo "Some versions could not be built; not treating that as drift."
+  [[ $drift -eq 0 ]] && exit 2
+fi
 
 if [[ $drift -eq 0 ]]; then
   echo "All hashes up-to-date for $system."
@@ -125,3 +140,5 @@ for v in "${!new_hashes[@]}"; do
 done
 
 echo "Done. Inspect $HASHES, commit, push."
+
+if [[ $errors -ne 0 ]]; then exit 2; fi
