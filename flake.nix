@@ -152,7 +152,9 @@
         plainBundler = versionDetection.detectBundlerVersion {src = plainRubyFixture;};
         plainTailwind = versionDetection.detectTailwindVersion {src = plainRubyFixture;};
 
-        # Node.js: detection + package selection (evaluation only, no fetch)
+        # Node.js: detection + package selection (evaluation only, no fetch).
+        # Versions here must have binaries for every platform CI runs on:
+        # nodejs.org has no darwin-arm64 builds before Node 16.
         nodeFor = dir: import ./imports/make-nodejs.nix {
           inherit pkgs;
           src = ./tests/fixtures/node-versions + "/${dir}";
@@ -162,7 +164,7 @@
         nodeToolVersions = nodeFor "tool-versions";
         nodeMinimum = nodeFor "engines-minimum";
         nodeUnpinned = import ./imports/make-nodejs.nix { inherit pkgs; src = plainRubyFixture; };
-        nodeOverride = import ./imports/make-nodejs.nix { inherit pkgs; src = plainRubyFixture; nodeVersion = "12"; };
+        nodeOverride = import ./imports/make-nodejs.nix { inherit pkgs; src = plainRubyFixture; nodeVersion = "17"; };
       in
         pkgs.stdenv.mkDerivation {
           name = "test-version-detection";
@@ -188,7 +190,7 @@
             test "${builtins.toJSON plainTailwind}" = "null" || { echo "FAIL: plain tailwind expected null"; exit 1; }
             echo "ok - Plain tailwind version: null"
 
-            test "${nodeExact.package.version}" = "14.21.3" || { echo "FAIL: .nvmrc v14.21.3 expected node 14.21.3, got ${nodeExact.package.version}"; exit 1; }
+            test "${nodeExact.package.version}" = "16.20.2" || { echo "FAIL: .nvmrc v16.20.2 expected node 16.20.2, got ${nodeExact.package.version}"; exit 1; }
             echo "ok - .nvmrc exact pin: node ${nodeExact.package.version}"
 
             test "${pkgs.lib.versions.major nodeMajor.package.version}" = "16" || { echo "FAIL: .node-version 16 expected node 16.x, got ${nodeMajor.package.version}"; exit 1; }
@@ -203,7 +205,7 @@
             test "${nodeUnpinned.package.version}" = "${pkgs.nodejs.version}" || { echo "FAIL: unpinned app expected default node"; exit 1; }
             echo "ok - no node version pinned: default node ${nodeUnpinned.package.version}"
 
-            test "${pkgs.lib.versions.major nodeOverride.package.version}" = "12" || { echo "FAIL: nodeVersion override expected node 12.x, got ${nodeOverride.package.version}"; exit 1; }
+            test "${pkgs.lib.versions.major nodeOverride.package.version}" = "17" || { echo "FAIL: nodeVersion override expected node 17.x, got ${nodeOverride.package.version}"; exit 1; }
             echo "ok - nodeVersion override: node ${nodeOverride.package.version}"
           '';
           installPhase = ''
