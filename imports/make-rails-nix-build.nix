@@ -723,77 +723,9 @@ ENVEOF
     mkdir -p $out/app/tmp/pids $out/app/tmp/cache
   '';
 
-  # Healthcheck script - checks goreman status and optionally HTTP endpoint
-  healthcheckScript = pkgs.writeShellScriptBin "healthcheck" ''
-    set -e
-
-    # Configuration via environment variables
-    ROLE="''${PROCFILE_ROLE:-web}"
-    GOREMAN_RPC_PORT="''${GOREMAN_RPC_PORT:-8555}"
-    HEALTHCHECK_PORT="''${PORT:-''${PROCFILE_BASE_PORT:-5000}}"
-    HEALTHCHECK_PATH="''${HEALTHCHECK_PATH:-/health}"
-    HEALTHCHECK_TIMEOUT="''${HEALTHCHECK_TIMEOUT:-5}"
-
-    # Check goreman process status via RPC
-    check_goreman() {
-      local status
-      status=$(${pkgs.goreman}/bin/goreman -p "$GOREMAN_RPC_PORT" run status "$ROLE" 2>&1) || {
-        echo "FAIL: goreman status check failed: $status"
-        return 1
-      }
-
-      # goreman run status outputs "*processname" for running processes
-      # The asterisk prefix indicates the process is running
-      if echo "$status" | ${pkgs.gnugrep}/bin/grep -q "^\*$ROLE$"; then
-        echo "OK: goreman reports $ROLE is running"
-        return 0
-      else
-        echo "FAIL: goreman reports $ROLE is not running: $status"
-        return 1
-      fi
-    }
-
-    # HTTP healthcheck for web-like roles
-    check_http() {
-      local url="http://127.0.0.1:''${HEALTHCHECK_PORT}''${HEALTHCHECK_PATH}"
-      local response
-      response=$(${pkgs.curl}/bin/curl -sf -o /dev/null -w "%{http_code}" \
-        --max-time "$HEALTHCHECK_TIMEOUT" "$url" 2>&1) || {
-        echo "FAIL: HTTP healthcheck to $url failed"
-        return 1
-      }
-
-      if [ "$response" -ge 200 ] && [ "$response" -lt 400 ]; then
-        echo "OK: HTTP healthcheck returned $response"
-        return 0
-      else
-        echo "FAIL: HTTP healthcheck returned $response"
-        return 1
-      fi
-    }
-
-    # Main healthcheck logic
-    echo "Healthcheck for role: $ROLE"
-
-    # Always check goreman status
-    check_goreman || exit 1
-
-    # For web-like roles, also check HTTP endpoint
-    case "$ROLE" in
-      web|server|puma|unicorn|rails)
-        if [ "''${HEALTHCHECK_SKIP_HTTP:-}" != "true" ]; then
-          check_http || exit 1
-        fi
-        ;;
-      *)
-        # Non-web roles: goreman check is sufficient
-        echo "OK: Non-web role, skipping HTTP check"
-        ;;
-    esac
-
-    echo "OK: All healthchecks passed"
-    exit 0
-  '';
+  # Runs one Procfile role under tini, and the matching healthcheck
+  procfileRunner = import ./make-procfile-runner.nix {inherit pkgs;};
+  healthcheckScript = procfileRunner.healthcheckScript;
 
   # Docker entrypoint that ensures we're in the right directory
   dockerEntrypoint = pkgs.writeShellScriptBin "docker-entrypoint" ''
@@ -817,16 +749,13 @@ ENVEOF
     export TMPDIR=/app/tmp
     ${if tailwindcssPackage != null then ''export TAILWINDCSS_INSTALL_DIR="${tailwindcssPackage}/bin"'' else ""}
 
-    # If no arguments passed, run goreman with configurable Procfile and role
+    # If no arguments passed, run one Procfile role as the container's main
+    # process (see make-procfile-runner.nix)
     # PROCFILE_NAME defaults to "Procfile", PROCFILE_ROLE defaults to "web"
     # PORT sets the port directly (takes precedence)
-    # PROCFILE_BASE_PORT sets goreman's base port (defaults to 5000)
-    BASE_PORT="''${PORT:-''${PROCFILE_BASE_PORT:-5000}}"
+    # PROCFILE_BASE_PORT is the fallback port (defaults to 5000)
     if [ $# -eq 0 ]; then
-      exec ${pkgs.goreman}/bin/goreman \
-        -f "/app/''${PROCFILE_NAME:-Procfile}" \
-        -b "$BASE_PORT" \
-        start "''${PROCFILE_ROLE:-web}"
+      exec ${procfileRunner.exec} "''${PROCFILE_ROLE:-web}"
     fi
 
     # For custom commands, run them from /app
@@ -869,7 +798,7 @@ ENVEOF
       writableDirs
       dockerEntrypoint
       healthcheckScript
-      pkgs.goreman
+      procfileRunner.procfileRole
       rubyPackage
       pkgs.curl
       opensslPackage
@@ -898,7 +827,7 @@ ENVEOF
       if pkgs.stdenv.isLinux
       then ["${pkgs.gosu}/bin/gosu" "app_user" "${dockerEntrypoint}/bin/docker-entrypoint"]
       else ["${dockerEntrypoint}/bin/docker-entrypoint"];
-    # No Cmd - entrypoint handles default (goreman with PROCFILE_NAME/PROCFILE_ROLE)
+    # No Cmd - entrypoint handles default (Procfile role from PROCFILE_NAME/PROCFILE_ROLE)
     # NOTE: Do NOT set BUNDLE_GEMFILE or BUNDLE_PATH here!
     # The bundlerEnv binstubs set these correctly via gen-bin-stubs.rb.
     # Setting them here would override the binstub's values (which use confFiles).
@@ -916,7 +845,7 @@ ENVEOF
     ];
     WorkingDir = "/app";
     # Healthcheck using the /bin/healthcheck script
-    # Checks goreman status and HTTP endpoint (for web roles)
+    # Checks the role's process and HTTP endpoint (for web roles)
     Healthcheck = {
       Test = ["CMD" "${healthcheckScript}/bin/healthcheck"];
       Interval = 30000000000;  # 30 seconds in nanoseconds
