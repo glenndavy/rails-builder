@@ -182,6 +182,7 @@ See `nixos-modules/rails-app.nix` for full options including:
 - `procfile_role`/`procfile_filename` for Procfile parsing
 - `environment_command` for runtime secrets fetching
 - `mutable_dirs` for tmp/log/storage symlinks
+- `timeout_stop_sec` for the stop grace period (systemd `TimeoutStopSec`)
 
 ## Node.js Version
 

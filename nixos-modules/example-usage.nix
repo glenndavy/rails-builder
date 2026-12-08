@@ -71,6 +71,9 @@
       procfile_role = "worker";
       procfile_filename = "${myRailsApp}/app/Procfile";
 
+      # Give running jobs up to 5 minutes to finish on stop/restart
+      timeout_stop_sec = 300;
+
       # Shared environment setup (could be abstracted to a function)
       environment_command = ''
         aws ssm get-parameters-by-path \

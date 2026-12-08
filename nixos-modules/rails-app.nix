@@ -129,6 +129,19 @@ let
         description = "Custom command for restarting the service";
       };
 
+      timeout_stop_sec = mkOption {
+        type = types.nullOr (types.either types.ints.positive types.str);
+        default = null;
+        description = ''
+          How long systemd waits after the stop signal before sending SIGKILL
+          (TimeoutStopSec). Seconds, or a systemd time span such as "5min" or
+          "infinity". Set it longer than the app's own shutdown timeout so
+          workers can finish their current job. Null uses the systemd default
+          (90s).
+        '';
+        example = 300;
+      };
+
       # Environment management
       environment_command = mkOption {
         type = types.nullOr types.str;
@@ -323,6 +336,8 @@ in {
           ExecStop = instanceCfg.stop_command;
         } // optionalAttrs (instanceCfg.restart_command != null) {
           ExecReload = instanceCfg.restart_command;
+        } // optionalAttrs (instanceCfg.timeout_stop_sec != null) {
+          TimeoutStopSec = instanceCfg.timeout_stop_sec;
         };
       }
     ) (filterAttrs (name: instanceCfg: instanceCfg.enable) cfg);

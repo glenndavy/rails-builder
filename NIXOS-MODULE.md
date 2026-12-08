@@ -200,6 +200,10 @@ services.rails-app.<name> = {
 
   # Additional packages to include in PATH (for bundle, rails, etc.)
   path_packages = [ pkgs.ruby_3_2 pkgs.bundler ];  # Default: []
+
+  # Seconds (or a systemd time span like "5min") between the stop signal and
+  # SIGKILL. Set it longer than a worker's own shutdown timeout.
+  timeout_stop_sec = 300;      # Default: null (systemd default, 90s)
 };
 ```
 
